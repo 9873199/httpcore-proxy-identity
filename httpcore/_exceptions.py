@@ -23,6 +23,13 @@ class ProxyError(Exception):
     pass
 
 
+class ProxyAuthError(ProxyError):
+    """A request-selected proxy identity is missing, invalid or expired."""
+
+
+ProxyCredentialsError = ProxyAuthError
+
+
 class UnsupportedProtocol(Exception):
     pass
 

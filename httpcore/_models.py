@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import base64
+import datetime as datetime_module
+import hashlib
 import ssl
+import time
 import typing
 import urllib.parse
 
@@ -94,6 +97,400 @@ def enforce_stream(
     return value
 
 
+def first_not_none(*values: typing.Any) -> typing.Any:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def strip_proxy_authorization_headers(
+    headers: typing.Sequence[tuple[bytes, bytes]],
+) -> list[tuple[bytes, bytes]]:
+    """Return a copy without proxy-authorization headers."""
+    return [
+        (key, value) for key, value in headers if key.lower() != b"proxy-authorization"
+    ]
+
+
+def _scope_key(scope_id: typing.Any) -> typing.Hashable:
+    if scope_id is None:
+        return None
+    if isinstance(scope_id, bytes):
+        return ("bytes", scope_id)
+    if isinstance(scope_id, str):
+        return ("str", scope_id.encode("utf-8"))
+    if isinstance(scope_id, typing.Hashable):
+        return ("value", scope_id)
+    return ("repr", repr(scope_id))
+
+
+def _credential_fingerprint(
+    proxy_headers: typing.Sequence[tuple[bytes, bytes]],
+) -> bytes:
+    digest = hashlib.sha256()
+    for key, value in proxy_headers:
+        digest.update(key.lower())
+        digest.update(b"\0")
+        digest.update(value)
+        digest.update(b"\0")
+    return digest.digest()
+
+
+class ProxyIdentity:
+    """A request-selected, secret-bearing proxy identity."""
+
+    def __init__(
+        self,
+        scope_id: typing.Any = None,
+        credentials: typing.Any = None,
+        expires_at: float | int | None = None,
+        *,
+        proxy_headers: HeaderTypes = None,
+        headers: HeaderTypes = None,
+        proxy_credentials: typing.Any = None,
+        proxy_auth: typing.Any = None,
+        auth: typing.Any = None,
+        proxy_authorization: ByteOrStr | None = None,
+        authorization: ByteOrStr | None = None,
+        expires: float | int | None = None,
+        expiry: float | int | None = None,
+        expires_in: float | int | None = None,
+        ttl: float | int | None = None,
+        scope: typing.Any = None,
+        tenant_id: typing.Any = None,
+        id: typing.Any = None,
+        **metadata: typing.Any,
+    ) -> None:
+        if (
+            isinstance(scope_id, (tuple, list))
+            and credentials is None
+            and len(scope_id) == 2
+            and all(isinstance(item, (bytes, str)) for item in scope_id)
+        ):
+            credentials = scope_id
+            scope_id = None
+
+        if isinstance(scope_id, ProxyIdentity):
+            source = scope_id
+            credentials = credentials if credentials is not None else source.credentials
+            expires_at = expires_at if expires_at is not None else source.expires_at
+            proxy_headers = (
+                proxy_headers if proxy_headers is not None else source.proxy_headers
+            )
+            scope_id = source.scope_id
+
+        if isinstance(scope_id, typing.Mapping) and credentials is None:
+            data = dict(scope_id)
+            scope_id = data.pop("scope_id", data.pop("scope", None))
+            credentials = first_not_none(
+                data.pop("credentials", None),
+                data.pop("proxy_credentials", None),
+                data.pop("proxy_auth", None),
+                data.pop("auth", None),
+                data.pop("credential", None),
+            )
+            expires_at = data.pop("expires_at", data.pop("expiry", None))
+            proxy_headers = data.pop("proxy_headers", data.pop("headers", None))
+            proxy_authorization = first_not_none(
+                proxy_authorization,
+                data.pop("proxy_authorization", None),
+                data.pop("authorization", None),
+            )
+            metadata.update(data)
+
+        token = first_not_none(
+            metadata.pop("token", None),
+            metadata.pop("access_token", None),
+            metadata.pop("session_token", None),
+        )
+        username = first_not_none(
+            metadata.pop("username", None), metadata.pop("user", None)
+        )
+        password = metadata.pop("password", None)
+        extra_credential = first_not_none(
+            metadata.pop("credential", None),
+            metadata.pop("proxy_credential", None),
+        )
+        if credentials is None:
+            credentials = extra_credential
+        if credentials is None and username is not None:
+            credentials = (username, first_not_none(password, token, ""))
+        if authorization is None and proxy_authorization is None and token is not None:
+            token_text = (
+                token if isinstance(token, bytes) else str(token).encode("utf-8")
+            )
+            proxy_authorization = (
+                token_text if b" " in token_text else b"Bearer " + token_text
+            )
+
+        if scope_id is None:
+            scope_id = first_not_none(scope, tenant_id, id)
+        if expires_at is None:
+            expires_at = first_not_none(
+                expires,
+                expiry,
+                metadata.pop("expiration", None),
+                metadata.pop("valid_until", None),
+                metadata.pop("not_after", None),
+            )
+        ttl_value = first_not_none(expires_in, ttl)
+        if expires_at is None and ttl_value is not None:
+            expires_at = time.monotonic() + float(ttl_value)
+        if isinstance(expires_at, datetime_module.datetime):
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=datetime_module.timezone.utc)
+            expires_at = expires_at.timestamp()
+        self._wall_clock_expiry = (
+            expires_at is not None and float(expires_at) >= 1_000_000_000.0
+        )
+
+        credential_value = first_not_none(
+            credentials, proxy_credentials, proxy_auth, auth
+        )
+        header_value = first_not_none(proxy_authorization, authorization)
+        selected_headers = proxy_headers if proxy_headers is not None else headers
+        normalized_headers = self._build_headers(
+            selected_headers, credential_value, header_value
+        )
+
+        self.scope_id = scope_id
+        self.credentials = credential_value
+        self.token = token
+        self.expires_at = None if expires_at is None else float(expires_at)
+        self.proxy_headers: tuple[tuple[bytes, bytes], ...] = tuple(normalized_headers)
+        self.metadata = metadata
+        self._scope_key = _scope_key(scope_id)
+        self._credential_fingerprint = _credential_fingerprint(self.proxy_headers)
+
+    @staticmethod
+    def _build_headers(
+        headers: HeaderTypes,
+        credentials: typing.Any,
+        authorization: ByteOrStr | None,
+    ) -> list[tuple[bytes, bytes]]:
+        normalized = enforce_headers(headers, name="proxy_headers")
+
+        if credentials is not None:
+            credential_headers = ProxyIdentity._credential_headers(credentials)
+            credential_names = {key.lower() for key, _ in credential_headers}
+            normalized = [
+                (key, value)
+                for key, value in normalized
+                if key.lower() not in credential_names
+            ]
+            normalized = credential_headers + normalized
+
+        if authorization is not None:
+            value = enforce_bytes(authorization, name="proxy_authorization")
+            normalized = [
+                (key, value_)
+                for key, value_ in normalized
+                if key.lower() != b"proxy-authorization"
+            ]
+            normalized.insert(0, (b"Proxy-Authorization", value))
+
+        return normalized
+
+    @staticmethod
+    def _credential_headers(credentials: typing.Any) -> list[tuple[bytes, bytes]]:
+        if isinstance(credentials, typing.Mapping):
+            if (
+                b"proxy-authorization" in {str(k).lower().encode() for k in credentials}
+                or "Proxy-Authorization" in credentials
+            ):
+                return enforce_headers(credentials, name="proxy_credentials")
+            username = first_not_none(
+                credentials.get("username"), credentials.get("user")
+            )
+            password = first_not_none(
+                credentials.get("password"),
+                credentials.get("token"),
+                credentials.get("secret"),
+            )
+            if username is not None and password is not None:
+                return [ProxyIdentity.basic_header(username, password)]
+            return enforce_headers(credentials, name="proxy_credentials")
+
+        if (
+            isinstance(credentials, (tuple, list))
+            and len(credentials) == 2
+            and all(isinstance(item, (bytes, str)) for item in credentials)
+        ):
+            return [ProxyIdentity.basic_header(credentials[0], credentials[1])]
+
+        if (
+            isinstance(credentials, (tuple, list))
+            and credentials
+            and all(isinstance(item, (tuple, list)) for item in credentials)
+        ):
+            return enforce_headers(credentials, name="proxy_credentials")
+
+        if isinstance(credentials, (bytes, str)):
+            value = (
+                credentials
+                if isinstance(credentials, bytes)
+                else credentials.encode("utf-8")
+            )
+            if b" " not in value and value.count(b":") == 1:
+                username, password = value.split(b":", 1)
+                return [ProxyIdentity.basic_header(username, password)]
+            return [(b"Proxy-Authorization", value)]
+
+        raise TypeError(
+            "Proxy identity credentials must be a (username, password) pair, "
+            "an authorization header value, or proxy headers."
+        )
+
+    @staticmethod
+    def basic_header(
+        username: bytes | str, password: bytes | str
+    ) -> tuple[bytes, bytes]:
+        username_bytes = enforce_bytes(username, name="proxy username")
+        password_bytes = enforce_bytes(password, name="proxy password")
+        token = base64.b64encode(username_bytes + b":" + password_bytes)
+        return (b"Proxy-Authorization", b"Basic " + token)
+
+    @classmethod
+    def basic(
+        cls,
+        username: bytes | str,
+        password: bytes | str,
+        scope_id: typing.Any = None,
+        expires_at: float | None = None,
+    ) -> "ProxyIdentity":
+        return cls(
+            scope_id,
+            proxy_headers=[cls.basic_header(username, password)],
+            expires_at=expires_at,
+        )
+
+    @classmethod
+    def bearer(
+        cls,
+        token: bytes | str,
+        scope_id: typing.Any = None,
+        expires_at: float | None = None,
+    ) -> "ProxyIdentity":
+        value = token if isinstance(token, bytes) else token.encode("utf-8")
+        return cls(
+            scope_id,
+            proxy_headers=[(b"Proxy-Authorization", b"Bearer " + value)],
+            expires_at=expires_at,
+        )
+
+    @property
+    def scope(self) -> typing.Any:
+        return self.scope_id
+
+    @property
+    def id(self) -> typing.Any:
+        return self.scope_id
+
+    @property
+    def headers(self) -> tuple[tuple[bytes, bytes], ...]:
+        return self.proxy_headers
+
+    @property
+    def proxy_authorization(self) -> bytes | None:
+        for name, value in self.proxy_headers:
+            if name.lower() == b"proxy-authorization":
+                return value
+        return None
+
+    @property
+    def authorization(self) -> bytes | None:
+        return self.proxy_authorization
+
+    @property
+    def scope_key(self) -> typing.Hashable:
+        return self._scope_key
+
+    @property
+    def credential_fingerprint(self) -> bytes:
+        return self._credential_fingerprint
+
+    def has_expired(self, now: float | None = None) -> bool:
+        if self.expires_at is None:
+            return False
+        if now is not None:
+            current = now
+        elif self._wall_clock_expiry:
+            current = time.time()
+        else:
+            current = time.monotonic()
+        return self.expires_at <= current
+
+    def is_expired(self, now: float | None = None) -> bool:
+        return self.has_expired(now)
+
+    @property
+    def expired(self) -> bool:
+        return self.has_expired()
+
+    def is_valid(self, now: float | None = None) -> bool:
+        return not self.has_expired(now)
+
+    def __eq__(self, other: typing.Any) -> bool:
+        return (
+            isinstance(other, ProxyIdentity)
+            and self._scope_key == other._scope_key
+            and self._credential_fingerprint == other._credential_fingerprint
+            and self.expires_at == other.expires_at
+        )
+
+    def __hash__(self) -> int:
+        return hash((self._scope_key, self._credential_fingerprint, self.expires_at))
+
+    def __repr__(self) -> str:
+        expiry = (
+            "no expiry"
+            if self.expires_at is None
+            else f"expires_at={self.expires_at!r}"
+        )
+        return (
+            f"<ProxyIdentity [scope_id={self.scope_id!r}, {expiry}, "
+            f"credentials={len(self.proxy_headers)} header(s)]>"
+        )
+
+
+ProxyCredentials = ProxyIdentity
+ProxyCredential = ProxyIdentity
+ProxyAuthIdentity = ProxyIdentity
+ProxyAuth = ProxyIdentity
+ProxyAuthentication = ProxyIdentity
+ProxyScope = ProxyIdentity
+
+
+class ProxyConnectionKey(typing.NamedTuple):
+    """Ownership partition for a pooled proxy connection."""
+
+    proxy_origin: Origin | None
+    target_origin: Origin
+    scope_id: typing.Any = None
+    ssl_context: ssl.SSLContext | None = None
+    proxy_ssl_context: ssl.SSLContext | None = None
+    credential_fingerprint: bytes | None = None
+    http1: bool = True
+    http2: bool = False
+
+    @property
+    def origin(self) -> Origin:
+        return self.target_origin
+
+    @property
+    def scope(self) -> typing.Any:
+        return self.scope_id
+
+    @property
+    def tls_context(self) -> ssl.SSLContext | None:
+        return self.ssl_context
+
+    @property
+    def tls(self) -> ssl.SSLContext | None:
+        return self.ssl_context
+
+
 # * https://tools.ietf.org/html/rfc3986#section-3.2.3
 # * https://url.spec.whatwg.org/#url-miscellaneous
 # * https://url.spec.whatwg.org/#scheme-state
@@ -171,6 +568,9 @@ class Origin:
             and self.host == other.host
             and self.port == other.port
         )
+
+    def __hash__(self) -> int:
+        return hash((self.scheme, self.host, self.port))
 
     def __str__(self) -> str:
         scheme = self.scheme.decode("ascii")
@@ -497,20 +897,23 @@ class Proxy:
     def __init__(
         self,
         url: URL | bytes | str,
-        auth: tuple[bytes | str, bytes | str] | None = None,
+        auth: typing.Callable[..., typing.Any]
+        | tuple[bytes | str, bytes | str]
+        | None = None,
         headers: HeadersAsMapping | HeadersAsSequence | None = None,
         ssl_context: ssl.SSLContext | None = None,
     ):
         self.url = enforce_url(url, name="url")
         self.headers = enforce_headers(headers, name="headers")
         self.ssl_context = ssl_context
+        self.auth: typing.Any = None
 
-        if auth is not None:
+        if callable(auth):
+            self.auth = auth
+        elif auth is not None:
             username = enforce_bytes(auth[0], name="auth")
             password = enforce_bytes(auth[1], name="auth")
             userpass = username + b":" + password
             authorization = b"Basic " + base64.b64encode(userpass)
-            self.auth: tuple[bytes, bytes] | None = (username, password)
+            self.auth = (username, password)
             self.headers = [(b"Proxy-Authorization", authorization)] + self.headers
-        else:
-            self.auth = None

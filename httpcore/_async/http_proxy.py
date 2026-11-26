@@ -6,15 +6,19 @@ import ssl
 import typing
 
 from .._backends.base import SOCKET_OPTION, AsyncNetworkBackend
-from .._exceptions import ProxyError
+from .._exceptions import ProxyAuthError, ProxyError
 from .._models import (
     URL,
     Origin,
+    Proxy,
+    ProxyConnectionKey,
+    ProxyIdentity,
     Request,
     Response,
     enforce_bytes,
     enforce_headers,
     enforce_url,
+    strip_proxy_authorization_headers,
 )
 from .._ssl import default_ssl_context
 from .._synchronization import AsyncLock
@@ -59,7 +63,7 @@ class AsyncHTTPProxy(AsyncConnectionPool):  # pragma: nocover
     def __init__(
         self,
         proxy_url: URL | bytes | str,
-        proxy_auth: tuple[bytes | str, bytes | str] | None = None,
+        proxy_auth: typing.Any = None,
         proxy_headers: HeadersAsMapping | HeadersAsSequence | None = None,
         ssl_context: ssl.SSLContext | None = None,
         proxy_ssl_context: ssl.SSLContext | None = None,
@@ -73,6 +77,9 @@ class AsyncHTTPProxy(AsyncConnectionPool):  # pragma: nocover
         uds: str | None = None,
         network_backend: AsyncNetworkBackend | None = None,
         socket_options: typing.Iterable[SOCKET_OPTION] | None = None,
+        proxy_identity_callback: typing.Callable[..., typing.Any] | None = None,
+        proxy_identity: typing.Any = None,
+        **identity_kwargs: typing.Any,
     ) -> None:
         """
         A connection pool for making HTTP requests.
@@ -109,8 +116,21 @@ class AsyncHTTPProxy(AsyncConnectionPool):  # pragma: nocover
             uds: Path to a Unix Domain Socket to use instead of TCP sockets.
             network_backend: A backend instance to use for handling network I/O.
         """
+        identity_callback = proxy_identity_callback
+        identity_value = proxy_identity
+        if callable(proxy_auth):
+            identity_callback = identity_callback or proxy_auth
+            proxy_auth = None
+        elif isinstance(proxy_auth, ProxyIdentity):
+            identity_value = identity_value or proxy_auth
+            proxy_auth = None
+        elif proxy_auth is not None and not isinstance(proxy_auth, (tuple, list)):
+            identity_value = identity_value or proxy_auth
+            proxy_auth = None
+
         super().__init__(
             ssl_context=ssl_context,
+            proxy=None,
             max_connections=max_connections,
             max_keepalive_connections=max_keepalive_connections,
             keepalive_expiry=keepalive_expiry,
@@ -121,9 +141,13 @@ class AsyncHTTPProxy(AsyncConnectionPool):  # pragma: nocover
             local_address=local_address,
             uds=uds,
             socket_options=socket_options,
+            proxy_identity_callback=identity_callback,
+            proxy_identity=identity_value,
+            **identity_kwargs,
         )
 
         self._proxy_url = enforce_url(proxy_url, name="proxy_url")
+        self._proxy = Proxy(url=self._proxy_url)
         if (
             self._proxy_url.scheme == b"http" and proxy_ssl_context is not None
         ):  # pragma: no cover
@@ -143,11 +167,39 @@ class AsyncHTTPProxy(AsyncConnectionPool):  # pragma: nocover
                 (b"Proxy-Authorization", authorization)
             ] + self._proxy_headers
 
-    def create_connection(self, origin: Origin) -> AsyncConnectionInterface:
+    def create_connection(
+        self,
+        origin: Origin,
+        proxy_identity: ProxyIdentity | None = None,
+    ) -> AsyncConnectionInterface:
+        proxy_headers = self._proxy_headers
+        if proxy_identity is not None:
+            identity_names = {name.lower() for name, _ in proxy_identity.proxy_headers}
+            proxy_headers = list(proxy_identity.proxy_headers) + [
+                (name, value)
+                for name, value in self._proxy_headers
+                if name.lower() not in identity_names
+            ]
+        connection_key = ProxyConnectionKey(
+            proxy_origin=self._proxy_url.origin,
+            target_origin=origin,
+            scope_id=None if proxy_identity is None else proxy_identity.scope_id,
+            ssl_context=self._ssl_context,
+            proxy_ssl_context=self._proxy_ssl_context,
+            credential_fingerprint=(
+                None
+                if proxy_identity is None
+                else proxy_identity.credential_fingerprint
+            ),
+            http1=self._http1,
+            http2=self._http2,
+        )
         if origin.scheme == b"http":
             return AsyncForwardHTTPConnection(
                 proxy_origin=self._proxy_url.origin,
-                proxy_headers=self._proxy_headers,
+                proxy_headers=proxy_headers,
+                proxy_identity=proxy_identity,
+                connection_key=connection_key,
                 remote_origin=origin,
                 keepalive_expiry=self._keepalive_expiry,
                 network_backend=self._network_backend,
@@ -155,7 +207,9 @@ class AsyncHTTPProxy(AsyncConnectionPool):  # pragma: nocover
             )
         return AsyncTunnelHTTPConnection(
             proxy_origin=self._proxy_url.origin,
-            proxy_headers=self._proxy_headers,
+            proxy_headers=proxy_headers,
+            proxy_identity=proxy_identity,
+            connection_key=connection_key,
             remote_origin=origin,
             ssl_context=self._ssl_context,
             proxy_ssl_context=self._proxy_ssl_context,
@@ -172,6 +226,8 @@ class AsyncForwardHTTPConnection(AsyncConnectionInterface):
         proxy_origin: Origin,
         remote_origin: Origin,
         proxy_headers: HeadersAsMapping | HeadersAsSequence | None = None,
+        proxy_identity: ProxyIdentity | None = None,
+        connection_key: ProxyConnectionKey | None = None,
         keepalive_expiry: float | None = None,
         network_backend: AsyncNetworkBackend | None = None,
         socket_options: typing.Iterable[SOCKET_OPTION] | None = None,
@@ -187,9 +243,47 @@ class AsyncForwardHTTPConnection(AsyncConnectionInterface):
         self._proxy_origin = proxy_origin
         self._proxy_headers = enforce_headers(proxy_headers, name="proxy_headers")
         self._remote_origin = remote_origin
+        self.proxy_identity = proxy_identity
+        if connection_key is None:
+            connection_key = ProxyConnectionKey(
+                proxy_origin=proxy_origin,
+                target_origin=remote_origin,
+                scope_id=None if proxy_identity is None else proxy_identity.scope_id,
+                proxy_ssl_context=proxy_ssl_context,
+                credential_fingerprint=(
+                    None
+                    if proxy_identity is None
+                    else proxy_identity.credential_fingerprint
+                ),
+            )
+        self.proxy_connection_key = connection_key
+        self.connection_key = connection_key
+        self._connection_key = connection_key
+        self.key = connection_key
+        self.pool_key = connection_key
+        self.proxy_auth_failed = False
+
+    @property
+    def proxy_scope(self) -> typing.Any:
+        return None if self.proxy_identity is None else self.proxy_identity.scope_id
 
     async def handle_async_request(self, request: Request) -> Response:
-        headers = merge_headers(self._proxy_headers, request.headers)
+        if self.proxy_auth_failed:
+            raise ProxyAuthError(
+                "This proxy connection already rejected its credentials."
+            )
+        if self.proxy_identity is not None and self.proxy_identity.has_expired():
+            raise ProxyAuthError(
+                "The proxy identity bound to this connection has expired."
+            )
+        bound_proxy_authorization = any(
+            name.lower() == b"proxy-authorization" for name, _ in self._proxy_headers
+        )
+        if self.proxy_identity is not None or bound_proxy_authorization:
+            request_headers = strip_proxy_authorization_headers(request.headers)
+        else:
+            request_headers = request.headers
+        headers = merge_headers(self._proxy_headers, request_headers)
         url = URL(
             scheme=self._proxy_origin.scheme,
             host=self._proxy_origin.host,
@@ -205,20 +299,50 @@ class AsyncForwardHTTPConnection(AsyncConnectionInterface):
         )
         return await self._connection.handle_async_request(proxy_request)
 
-    def can_handle_request(self, origin: Origin) -> bool:
-        return origin == self._remote_origin
+    def can_handle_request(
+        self,
+        origin: Origin,
+        proxy_identity: ProxyIdentity | None = None,
+    ) -> bool:
+        return origin == self._remote_origin and (
+            proxy_identity is None or self.connection_matches_identity(proxy_identity)
+        )
+
+    def connection_matches_identity(
+        self, proxy_identity: ProxyIdentity | None = None
+    ) -> bool:
+        if proxy_identity is None:
+            return self.proxy_identity is None
+        return (
+            self.proxy_identity is not None
+            and self.proxy_identity.scope_id == proxy_identity.scope_id
+            and self.proxy_identity.credential_fingerprint
+            == proxy_identity.credential_fingerprint
+        )
+
+    def has_expired(self) -> bool:
+        identity_expired = (
+            self.proxy_identity is not None and self.proxy_identity.has_expired()
+        )
+        return self._connection.has_expired() or (
+            (identity_expired or self.proxy_auth_failed) and self.is_idle()
+        )
+
+    def is_available(self) -> bool:
+        identity_expired = (
+            self.proxy_identity is not None and self.proxy_identity.has_expired()
+        )
+        return (
+            not self.proxy_auth_failed
+            and not identity_expired
+            and self._connection.is_available()
+        )
 
     async def aclose(self) -> None:
         await self._connection.aclose()
 
     def info(self) -> str:
         return self._connection.info()
-
-    def is_available(self) -> bool:
-        return self._connection.is_available()
-
-    def has_expired(self) -> bool:
-        return self._connection.has_expired()
 
     def is_idle(self) -> bool:
         return self._connection.is_idle()
@@ -238,6 +362,8 @@ class AsyncTunnelHTTPConnection(AsyncConnectionInterface):
         ssl_context: ssl.SSLContext | None = None,
         proxy_ssl_context: ssl.SSLContext | None = None,
         proxy_headers: typing.Sequence[tuple[bytes, bytes]] | None = None,
+        proxy_identity: ProxyIdentity | None = None,
+        connection_key: ProxyConnectionKey | None = None,
         keepalive_expiry: float | None = None,
         http1: bool = True,
         http2: bool = False,
@@ -256,11 +382,37 @@ class AsyncTunnelHTTPConnection(AsyncConnectionInterface):
         self._ssl_context = ssl_context
         self._proxy_ssl_context = proxy_ssl_context
         self._proxy_headers = enforce_headers(proxy_headers, name="proxy_headers")
+        self.proxy_identity = proxy_identity
+        if connection_key is None:
+            connection_key = ProxyConnectionKey(
+                proxy_origin=proxy_origin,
+                target_origin=remote_origin,
+                scope_id=None if proxy_identity is None else proxy_identity.scope_id,
+                ssl_context=ssl_context,
+                proxy_ssl_context=proxy_ssl_context,
+                credential_fingerprint=(
+                    None
+                    if proxy_identity is None
+                    else proxy_identity.credential_fingerprint
+                ),
+                http1=http1,
+                http2=http2,
+            )
+        self.proxy_connection_key = connection_key
+        self.connection_key = connection_key
+        self._connection_key = connection_key
+        self.key = connection_key
+        self.pool_key = connection_key
+        self.proxy_auth_failed = False
         self._keepalive_expiry = keepalive_expiry
         self._http1 = http1
         self._http2 = http2
         self._connect_lock = AsyncLock()
         self._connected = False
+
+    @property
+    def proxy_scope(self) -> typing.Any:
+        return None if self.proxy_identity is None else self.proxy_identity.scope_id
 
     async def handle_async_request(self, request: Request) -> Response:
         timeouts = request.extensions.get("timeout", {})
@@ -268,6 +420,17 @@ class AsyncTunnelHTTPConnection(AsyncConnectionInterface):
 
         async with self._connect_lock:
             if not self._connected:
+                if self.proxy_auth_failed:
+                    raise ProxyAuthError(
+                        "This proxy connection already rejected its credentials."
+                    )
+                if (
+                    self.proxy_identity is not None
+                    and self.proxy_identity.has_expired()
+                ):
+                    raise ProxyAuthError(
+                        "The proxy identity bound to this connection has expired."
+                    )
                 target = b"%b:%d" % (self._remote_origin.host, self._remote_origin.port)
 
                 connect_url = URL(
@@ -293,7 +456,11 @@ class AsyncTunnelHTTPConnection(AsyncConnectionInterface):
                     reason_bytes = connect_response.extensions.get("reason_phrase", b"")
                     reason_str = reason_bytes.decode("ascii", errors="ignore")
                     msg = "%d %s" % (connect_response.status, reason_str)
+                    if connect_response.status == 407:
+                        self.proxy_auth_failed = True
                     await self._connection.aclose()
+                    if connect_response.status == 407:
+                        raise ProxyAuthError(msg)
                     raise ProxyError(msg)
 
                 stream = connect_response.extensions["network_stream"]
@@ -340,22 +507,63 @@ class AsyncTunnelHTTPConnection(AsyncConnectionInterface):
                     )
 
                 self._connected = True
-        return await self._connection.handle_async_request(request)
 
-    def can_handle_request(self, origin: Origin) -> bool:
-        return origin == self._remote_origin
+        inner_headers = strip_proxy_authorization_headers(request.headers)
+        inner_request = request
+        if len(inner_headers) != len(request.headers):
+            inner_request = Request(
+                method=request.method,
+                url=request.url,
+                headers=inner_headers,
+                content=request.stream,
+                extensions=request.extensions,
+            )
+        return await self._connection.handle_async_request(inner_request)
+
+    def connection_matches_identity(
+        self, proxy_identity: ProxyIdentity | None = None
+    ) -> bool:
+        if proxy_identity is None:
+            return self.proxy_identity is None
+        return (
+            self.proxy_identity is not None
+            and self.proxy_identity.scope_id == proxy_identity.scope_id
+            and self.proxy_identity.credential_fingerprint
+            == proxy_identity.credential_fingerprint
+        )
+
+    def can_handle_request(
+        self,
+        origin: Origin,
+        proxy_identity: ProxyIdentity | None = None,
+    ) -> bool:
+        return origin == self._remote_origin and (
+            proxy_identity is None or self.connection_matches_identity(proxy_identity)
+        )
+
+    def has_expired(self) -> bool:
+        identity_expired = (
+            self.proxy_identity is not None and self.proxy_identity.has_expired()
+        )
+        return self._connection.has_expired() or (
+            (identity_expired or self.proxy_auth_failed) and self.is_idle()
+        )
+
+    def is_available(self) -> bool:
+        identity_expired = (
+            self.proxy_identity is not None and self.proxy_identity.has_expired()
+        )
+        return (
+            not self.proxy_auth_failed
+            and not identity_expired
+            and self._connection.is_available()
+        )
 
     async def aclose(self) -> None:
         await self._connection.aclose()
 
     def info(self) -> str:
         return self._connection.info()
-
-    def is_available(self) -> bool:
-        return self._connection.is_available()
-
-    def has_expired(self) -> bool:
-        return self._connection.has_expired()
 
     def is_idle(self) -> bool:
         return self._connection.is_idle()

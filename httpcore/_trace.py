@@ -5,7 +5,22 @@ import logging
 import types
 import typing
 
-from ._models import Request
+from ._models import Request, strip_proxy_authorization_headers
+
+
+def _redact_request(request: Request | None) -> Request | None:
+    if request is None:
+        return None
+    redacted_headers = strip_proxy_authorization_headers(request.headers)
+    if len(redacted_headers) == len(request.headers):
+        return request
+    return Request(
+        method=request.method,
+        url=request.url,
+        headers=redacted_headers,
+        content=request.stream,
+        extensions=request.extensions,
+    )
 
 
 class Trace:
@@ -22,10 +37,12 @@ class Trace:
             None if request is None else request.extensions.get("trace")
         )
         self.debug = self.logger.isEnabledFor(logging.DEBUG)
-        self.kwargs = kwargs or {}
         self.return_value: typing.Any = None
         self.should_trace = self.debug or self.trace_extension is not None
         self.prefix = self.logger.name.split(".")[-1]
+        self.kwargs = dict(kwargs or {})
+        if self.should_trace and "request" in self.kwargs:
+            self.kwargs["request"] = _redact_request(self.kwargs["request"])
 
     def trace(self, name: str, info: dict[str, typing.Any]) -> None:
         if self.trace_extension is not None:

@@ -25,6 +25,8 @@ from ._exceptions import (
     NetworkError,
     PoolTimeout,
     ProtocolError,
+    ProxyAuthError,
+    ProxyCredentialsError,
     ProxyError,
     ReadError,
     ReadTimeout,
@@ -34,7 +36,20 @@ from ._exceptions import (
     WriteError,
     WriteTimeout,
 )
-from ._models import URL, Origin, Proxy, Request, Response
+from ._models import (
+    URL,
+    Origin,
+    Proxy,
+    ProxyAuth,
+    ProxyAuthentication,
+    ProxyConnectionKey,
+    ProxyCredential,
+    ProxyCredentials,
+    ProxyIdentity,
+    ProxyScope,
+    Request,
+    Response,
+)
 from ._ssl import default_ssl_context
 from ._sync import (
     ConnectionInterface,
@@ -80,6 +95,13 @@ __all__ = [
     "Request",
     "Response",
     "Proxy",
+    "ProxyIdentity",
+    "ProxyCredentials",
+    "ProxyCredential",
+    "ProxyConnectionKey",
+    "ProxyAuth",
+    "ProxyAuthentication",
+    "ProxyScope",
     # async
     "AsyncHTTPConnection",
     "AsyncConnectionPool",
@@ -115,6 +137,8 @@ __all__ = [
     "SOCKET_OPTION",
     # exceptions
     "ConnectionNotAvailable",
+    "ProxyAuthError",
+    "ProxyCredentialsError",
     "ProxyError",
     "ProtocolError",
     "LocalProtocolError",

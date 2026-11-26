@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import logging
 import ssl
+import typing
 
 import socksio
 
 from .._backends.sync import SyncBackend
 from .._backends.base import NetworkBackend, NetworkStream
-from .._exceptions import ConnectionNotAvailable, ProxyError
+from .._exceptions import ConnectionNotAvailable, ProxyAuthError, ProxyError
 from .._models import URL, Origin, Request, Response, enforce_bytes, enforce_url
 from .._ssl import default_ssl_context
 from .._synchronization import Lock
@@ -173,7 +174,15 @@ class SOCKSProxy(ConnectionPool):  # pragma: nocover
         else:
             self._proxy_auth = None
 
-    def create_connection(self, origin: Origin) -> ConnectionInterface:
+    def create_connection(
+        self,
+        origin: Origin,
+        proxy_identity: typing.Any = None,
+    ) -> ConnectionInterface:
+        if proxy_identity is not None:
+            raise ProxyAuthError(
+                "Per-request proxy identities are only supported by HTTP proxies."
+            )
         return Socks5Connection(
             proxy_origin=self._proxy_url.origin,
             remote_origin=origin,

@@ -54,6 +54,45 @@ proxy = httpcore.Proxy(
 pool = httpcore.ConnectionPool(proxy=proxy)
 ```
 
+### Multiple tenants with different proxy credentials
+
+A single pool can select a secret-bearing proxy identity for each request:
+
+```python
+import time
+import httpcore
+
+def proxy_identity_for(request):
+    tenant_id = request.extensions["tenant_id"]
+    credential = credential_service.get(tenant_id)
+    return httpcore.ProxyIdentity(
+        scope_id=tenant_id,
+        credentials=(credential.username, credential.password),
+        expires_at=credential.expires_at,  # time.monotonic() deadline
+    )
+
+pool = httpcore.ConnectionPool(
+    proxy=httpcore.Proxy("http://127.0.0.1:8080/"),
+    proxy_identity_callback=proxy_identity_for,
+)
+```
+
+The callback may be asynchronous with `AsyncConnectionPool`, and may return a
+`ProxyIdentity`, mapping, or compatible identity object.  `scope_id` is
+secret-free and partitions connections together with proxy origin, target
+origin, TLS configuration, and credential fingerprint.
+
+Once selected, an identity stays fixed for that queued request and its retry
+assignment.  Expired identities are not handed out to new requests; busy
+HTTP/2 connections finish their active streams before reclamation.  A proxy
+407 retires the bound connection instead of silently replaying the request
+with another identity.
+
+`Proxy-Authorization` is only sent on the proxy hop.  It is removed before a
+CONNECT tunnel carries request bytes to the origin, and request headers cannot
+override the credential bound to a pooled connection.  Origin
+`Authorization` headers remain separate and are forwarded normally.
+
 ## Proxy SSL
 
 The `httpcore` package also supports HTTPS proxies for http and https destinations.
