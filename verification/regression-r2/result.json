@@ -1,0 +1,27 @@
+{
+  "argv": [
+    "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\runtime-tasks\\proxy-credentials\\env\\Scripts\\python.exe",
+    "-B",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/_sync/test_proxy_credentials.py",
+    "tests/_async/test_proxy_credentials.py",
+    "tests/_sync/test_http_proxy.py",
+    "tests/_async/test_http_proxy.py",
+    "-o",
+    "asyncio_default_fixture_loop_scope=function",
+    "-o",
+    "addopts=",
+    "-o",
+    "cache_dir=D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\regression-r2\\tmp\\cache",
+    "--basetemp",
+    "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\regression-r2\\tmp\\pytest",
+    "--disable-socket",
+    "--allow-hosts=127.0.0.1,::1"
+  ],
+  "cwd": "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\replay-source",
+  "exit_code": 0,
+  "seconds": 20.434529542922974,
+  "fixture_correction": "Set asyncio fixture scope explicitly; earlier plugin warning was promoted to error before tests."
+}

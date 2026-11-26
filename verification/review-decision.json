@@ -1,0 +1,10 @@
+{
+  "time": "2026-11-27T05:26:50+08:00",
+  "uid": 12431,
+  "score": 3,
+  "language": "Python / httpcore",
+  "reason": "6 tests: 3 pass and 3 assertion failures covering sync exception, async exception and trace for a reflected synthetic proxy credential. Positive controls confirm separate tenant connections, stripped inner proxy auth, and no body replay.",
+  "scope": "43 independently rerun targeted regression tests passed. First regression attempt exited before execution due to pytest-asyncio fixture-scope warning; explicit scope corrected only the evaluator command. No external proxy was contacted.",
+  "reviewer": "Codex AI-assisted",
+  "no_product_edits": true
+}

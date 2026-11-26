@@ -1,0 +1,1 @@
+代理认证头做了过滤，但CONNECT失败时仍会泄露凭据。代理在407原因短语里回显测试token后，同步和异步ProxyError都带出了原文，trace也记录了这段异常。http_proxy.py直接拼接reason_phrase，_trace.py只处理请求头。新增test_proxy_credentials.py的脱敏用例走的是200成功路径，407用例只检查异常类型，漏掉了失败内容。需要一起清理异常和日志，才能满足凭据不外泄的要求。

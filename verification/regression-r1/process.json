@@ -1,0 +1,25 @@
+{
+  "time": "2026-11-27T05:22:21+08:00",
+  "pid": 27928,
+  "controller_pid": 15668,
+  "argv": [
+    "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\runtime-tasks\\proxy-credentials\\env\\Scripts\\python.exe",
+    "-B",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/_sync/test_proxy_credentials.py",
+    "tests/_async/test_proxy_credentials.py",
+    "tests/_sync/test_http_proxy.py",
+    "tests/_async/test_http_proxy.py",
+    "-o",
+    "addopts=",
+    "-o",
+    "cache_dir=D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\regression-r1\\tmp\\pytest-cache",
+    "--basetemp",
+    "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\regression-r1\\tmp\\pytest",
+    "--disable-socket",
+    "--allow-hosts=127.0.0.1,::1"
+  ],
+  "cwd": "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\replay-source"
+}

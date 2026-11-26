@@ -1,0 +1,44 @@
+test_async_connect_exception_hides_reflected_credential (__main__.AsyncContract.test_async_connect_exception_hides_reflected_credential) ... FAIL
+test_connect_407_exception_hides_reflected_credential (__main__.Contract.test_connect_407_exception_hides_reflected_credential) ... FAIL
+test_connect_407_trace_hides_reflected_credential (__main__.Contract.test_connect_407_trace_hides_reflected_credential) ... FAIL
+test_connect_keeps_origin_auth_but_strips_proxy_auth (__main__.Contract.test_connect_keeps_origin_auth_but_strips_proxy_auth) ... ok
+test_forward_407_is_not_replayed (__main__.Contract.test_forward_407_is_not_replayed) ... ok
+test_two_tenants_use_two_connections (__main__.Contract.test_two_tenants_use_two_connections) ... ok
+
+======================================================================
+FAIL: test_async_connect_exception_hides_reflected_credential (__main__.AsyncContract.test_async_connect_exception_hides_reflected_credential)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "C:\Users\Administrator\AppData\Local\Programs\Python\Python314\Lib\asyncio\runners.py", line 127, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Users\Administrator\AppData\Local\Programs\Python\Python314\Lib\asyncio\base_events.py", line 719, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "D:\hc\userFeedback\cache\execution-security30-20261125-r1\evaluation\uid12431-today-r1\contract_checks.py", line 74, in test_async_connect_exception_hides_reflected_credential
+    self.assertNotIn(TOKEN,str(e.exception),'async public exception leaked proxy credential')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'fixture-proxy-token' unexpectedly found in '407 Bearer fixture-proxy-token' : async public exception leaked proxy credential
+
+======================================================================
+FAIL: test_connect_407_exception_hides_reflected_credential (__main__.Contract.test_connect_407_exception_hides_reflected_credential)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\hc\userFeedback\cache\execution-security30-20261125-r1\evaluation\uid12431-today-r1\contract_checks.py", line 61, in test_connect_407_exception_hides_reflected_credential
+    self.assertNotIn(TOKEN,str(e.exception),'proxy credential leaked in the public exception')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'fixture-proxy-token' unexpectedly found in '407 Bearer fixture-proxy-token' : proxy credential leaked in the public exception
+
+======================================================================
+FAIL: test_connect_407_trace_hides_reflected_credential (__main__.Contract.test_connect_407_trace_hides_reflected_credential)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\hc\userFeedback\cache\execution-security30-20261125-r1\evaluation\uid12431-today-r1\contract_checks.py", line 67, in test_connect_407_trace_hides_reflected_credential
+    self.assertTrue(events);self.assertFalse(any(TOKEN in text for name,text in events),'proxy credential leaked in trace event')
+                            ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True is not false : proxy credential leaked in trace event
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.467s
+
+FAILED (failures=3)

@@ -1,0 +1,30 @@
+{
+  "time": "2026-11-27T05:22:23+08:00",
+  "uid": 12431,
+  "argv": [
+    "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\runtime-tasks\\proxy-credentials\\env\\Scripts\\python.exe",
+    "-B",
+    "-m",
+    "pytest",
+    "-q",
+    "tests/_sync/test_proxy_credentials.py",
+    "tests/_async/test_proxy_credentials.py",
+    "tests/_sync/test_http_proxy.py",
+    "tests/_async/test_http_proxy.py",
+    "-o",
+    "addopts=",
+    "-o",
+    "cache_dir=D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\regression-r1\\tmp\\pytest-cache",
+    "--basetemp",
+    "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\regression-r1\\tmp\\pytest",
+    "--disable-socket",
+    "--allow-hosts=127.0.0.1,::1"
+  ],
+  "cwd": "D:\\hc\\userFeedback\\cache\\execution-security30-20261125-r1\\evaluation\\uid12431-today-r1\\replay-source",
+  "exit_code": 3,
+  "seconds": 2.4557299613952637,
+  "source_manifest_sha256": "4dc16651c305a7a1e965dc147f1e41275446cd4c0ad2a2fc8df30242883684fc",
+  "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stderr_sha256": "f9841a283f50910dd8cbbc67f783a2b4d9f02a886bf2017c2692789d9d6761eb",
+  "no_live_database_or_remote_audit": true
+}
